@@ -39,9 +39,9 @@ The in-memory API listens at `http://127.0.0.1:8787/v1`. Quick health check in P
 Invoke-RestMethod http://127.0.0.1:8787/v1/health
 ```
 
-The UI still uses its browser repository. The HTTP API is currently an independently tested backend slice; connecting the UI adapter is the next step.
+The UI defaults to its browser repository. To run it against the HTTP API, copy `.env.example` to `.env`, set `VITE_DATA_SOURCE=api`, then start both `npm run dev:api` and `npm run dev`.
 
-The typed adapter in `src/apiClient.ts` reads `VITE_API_URL`; copy `.env.example` to `.env` when using a different API address.
+The typed adapter reads `VITE_API_URL`. API mode shows loading, connected and error states; failed remote writes remain failed instead of silently becoming local-only records.
 
 ## What is included
 

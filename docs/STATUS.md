@@ -16,6 +16,7 @@ Updated: 2026-07-15
 - Framework-free service layer with idempotent evidence writes and verification
 - Runnable local HTTP API with stable JSON problem responses
 - Typed frontend API adapter with problem-error parsing and idempotency headers
+- Selectable API-backed UI mode with initial hydration, remote mutations and sync status
 - GitHub Actions quality gate for contract validation, lint, tests and production build
 - Eighteen automated domain, repository, service and HTTP tests
 
@@ -30,7 +31,7 @@ Updated: 2026-07-15
 ## Next engineering slice
 
 1. Add a small relational backend with tenant-scoped queries.
-2. Switch `useWorkspace` from browser storage to the prepared API adapter, with loading and offline states.
+2. Replace the in-memory API store with PostgreSQL while preserving the service contract.
 3. Store original synthetic evidence plus SHA-256 content hashes.
 4. Move idempotency records into the database and make ingestion asynchronous.
 5. Add contract and end-to-end tests across the real API boundary.
