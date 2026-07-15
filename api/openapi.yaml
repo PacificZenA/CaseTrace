@@ -1,0 +1,186 @@
+openapi: 3.1.0
+info:
+  title: CaseTrace API
+  version: 0.1.0
+  description: Contract for the first shared CaseTrace backend. Authentication and tenant resolution are gateway concerns.
+servers:
+  - url: /v1
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Report local API availability and persistence mode
+      responses:
+        '200':
+          description: API health
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, persistence]
+                properties:
+                  status: { type: string, const: ok }
+                  persistence: { type: string, enum: [memory, database] }
+  /cases:
+    get:
+      operationId: listCases
+      summary: List cases visible to the current user
+      responses:
+        '200':
+          description: Case list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Case' }
+  /cases/{caseId}/timeline:
+    get:
+      operationId: getCaseTimeline
+      summary: Return timeline events ordered by event time
+      parameters:
+        - $ref: '#/components/parameters/CaseId'
+      responses:
+        '200':
+          description: Timeline
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/TimelineEvent' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /cases/{caseId}/audit-entries:
+    get:
+      operationId: getCaseAuditEntries
+      summary: Return append-only case activity
+      parameters:
+        - $ref: '#/components/parameters/CaseId'
+      responses:
+        '200':
+          description: Audit entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditEntry' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /cases/{caseId}/evidence:
+    post:
+      operationId: addEvidence
+      summary: Add evidence and its audit entry atomically
+      parameters:
+        - $ref: '#/components/parameters/CaseId'
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewEvidence' }
+      responses:
+        '201':
+          description: Evidence created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimelineEvent' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /timeline-events/{eventId}/verification:
+    put:
+      operationId: verifyEvidence
+      summary: Idempotently mark an evidence event human verified
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Updated evidence event
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimelineEvent' }
+        '404': { $ref: '#/components/responses/NotFound' }
+components:
+  parameters:
+    CaseId:
+      name: caseId
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    NotFound:
+      description: Resource not found or not visible to the tenant
+      content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Conflict:
+      description: Idempotency key conflict
+      content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    ValidationError:
+      description: Evidence failed domain validation
+      content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } }
+  schemas:
+    Case:
+      type: object
+      required: [id, reference, title, summary, owner, status, priority, participants]
+      properties:
+        id: { type: string }
+        reference: { type: string }
+        title: { type: string }
+        summary: { type: string }
+        owner: { type: string }
+        status: { type: string, enum: [In review, Needs evidence, Ready to close] }
+        priority: { type: string, enum: [High, Medium, Low] }
+        participants: { type: array, items: { type: string } }
+    NewEvidence:
+      type: object
+      additionalProperties: false
+      required: [title, detail, occurredAt, source, sourceType]
+      properties:
+        title: { type: string, minLength: 3, maxLength: 120 }
+        detail: { type: string, maxLength: 1000 }
+        occurredAt: { type: string, format: date-time }
+        source: { type: string, minLength: 1 }
+        sourceType: { type: string, enum: [Message, Document, Meeting, Note] }
+    TimelineEvent:
+      allOf:
+        - $ref: '#/components/schemas/NewEvidence'
+        - type: object
+          required: [id, caseId, verification, confidence]
+          properties:
+            id: { type: string }
+            caseId: { type: string }
+            verification: { type: string, enum: [Human verified, AI extracted, Unverified] }
+            confidence: { type: number, minimum: 0, maximum: 1 }
+            ingestedAt: { type: string, format: date-time }
+            addedBy: { type: string }
+    AuditEntry:
+      type: object
+      required: [id, caseId, action, actor, occurredAt, detail]
+      properties:
+        id: { type: string }
+        caseId: { type: string }
+        eventId: { type: string }
+        action: { type: string, enum: [Evidence added, Evidence verified, Workspace reset] }
+        actor: { type: string }
+        occurredAt: { type: string, format: date-time }
+        detail: { type: string }
+    Problem:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fields: { type: object, additionalProperties: { type: string } }
