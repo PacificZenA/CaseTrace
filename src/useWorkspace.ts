@@ -1,65 +1,120 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createApiClient, ApiError } from './apiClient'
 import { auditEntries as initialAuditEntries, timeline as initialTimeline } from './data'
 import { createEvidenceRecords, createVerificationAudit } from './domain'
-import { clearWorkspace, createInitialWorkspace, loadWorkspace, saveWorkspace } from './repository'
-import type { NewEvidence, WorkspaceState } from './types'
+import { createInitialWorkspace, loadWorkspace, saveWorkspace } from './repository'
+import type { NewEvidence, TimelineEvent, WorkspaceState } from './types'
 
 const ACTOR = 'Maya Chen'
 const initialState = createInitialWorkspace(initialTimeline, initialAuditEntries)
+const api = createApiClient()
 
 function makeId(prefix: string) {
   return globalThis.crypto?.randomUUID?.() ?? `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
 export function useWorkspace() {
-  const [workspace, setWorkspace] = useState<WorkspaceState>(() => {
-    if (typeof window === 'undefined') return initialState
-    return loadWorkspace(window.localStorage, initialState)
-  })
+  const remote = import.meta.env.VITE_DATA_SOURCE === 'api'
+  const [workspace, setWorkspace] = useState<WorkspaceState>(() => remote
+    ? initialState
+    : loadWorkspace(window.localStorage, initialState))
   const workspaceRef = useRef(workspace)
-  const [storageStatus, setStorageStatus] = useState<'saved' | 'error'>('saved')
+  const [syncStatus, setSyncStatus] = useState<'saved' | 'loading' | 'remote' | 'error'>(remote ? 'loading' : 'saved')
+  const [syncError, setSyncError] = useState<string | null>(null)
 
-  function commit(next: WorkspaceState) {
+  useEffect(() => {
+    if (!remote) return
+    let active = true
+    void (async () => {
+      try {
+        const caseRecords = await api.listCases()
+        const [timelines, audits] = await Promise.all([
+          Promise.all(caseRecords.map((item) => api.getTimeline(item.id))),
+          Promise.all(caseRecords.map((item) => api.getAuditEntries(item.id))),
+        ])
+        if (!active) return
+        const next = createInitialWorkspace(timelines.flat(), audits.flat())
+        workspaceRef.current = next
+        setWorkspace(next)
+        setSyncStatus('remote')
+      } catch (error) {
+        if (!active) return
+        setSyncStatus('error')
+        setSyncError(messageFrom(error))
+      }
+    })()
+    return () => { active = false }
+  }, [remote])
+
+  function commitLocal(next: WorkspaceState) {
     workspaceRef.current = next
     setWorkspace(next)
-    setStorageStatus(saveWorkspace(window.localStorage, next) ? 'saved' : 'error')
+    setSyncStatus(saveWorkspace(window.localStorage, next) ? 'saved' : 'error')
   }
 
-  function addEvidence(caseId: string, evidence: NewEvidence) {
+  async function addEvidence(caseId: string, evidence: NewEvidence): Promise<TimelineEvent> {
+    if (remote) {
+      setSyncStatus('loading')
+      try {
+        const event = await api.addEvidence(caseId, evidence, makeId('request'))
+        const auditEntries = await api.getAuditEntries(caseId)
+        const current = workspaceRef.current
+        const next = {
+          ...current,
+          events: [...current.events.filter((item) => item.id !== event.id), event],
+          auditEntries: [...current.auditEntries.filter((item) => item.caseId !== caseId), ...auditEntries],
+        }
+        workspaceRef.current = next
+        setWorkspace(next)
+        setSyncStatus('remote')
+        return event
+      } catch (error) {
+        setSyncStatus('error'); setSyncError(messageFrom(error)); throw error
+      }
+    }
+
     const now = new Date().toISOString()
     const records = createEvidenceRecords(evidence, caseId, {
       id: makeId('event'), auditId: makeId('audit'), actor: ACTOR, now,
     })
     const current = workspaceRef.current
-    commit({
-      ...current,
-      events: [...current.events, records.event],
-      auditEntries: [records.auditEntry, ...current.auditEntries],
-    })
+    commitLocal({ ...current, events: [...current.events, records.event], auditEntries: [records.auditEntry, ...current.auditEntries] })
     return records.event
   }
 
-  function verifyEvidence(eventId: string) {
+  async function verifyEvidence(eventId: string) {
     const current = workspaceRef.current
     const event = current.events.find((item) => item.id === eventId)
     if (!event || event.verification === 'Human verified') return
+    if (remote) {
+      setSyncStatus('loading')
+      try {
+        const updated = await api.verifyEvidence(eventId)
+        const auditEntries = await api.getAuditEntries(event.caseId)
+        const next = {
+          ...current,
+          events: current.events.map((item) => item.id === eventId ? updated : item),
+          auditEntries: [...current.auditEntries.filter((item) => item.caseId !== event.caseId), ...auditEntries],
+        }
+        workspaceRef.current = next; setWorkspace(next); setSyncStatus('remote')
+      } catch (error) {
+        setSyncStatus('error'); setSyncError(messageFrom(error))
+      }
+      return
+    }
     const now = new Date().toISOString()
     const auditEntry = createVerificationAudit(event, { id: makeId('audit'), actor: ACTOR, now })
-    commit({
+    commitLocal({
       ...current,
-      events: current.events.map((item) => item.id === eventId
-        ? { ...item, verification: 'Human verified', confidence: 1 }
-        : item),
+      events: current.events.map((item) => item.id === eventId ? { ...item, verification: 'Human verified', confidence: 1 } : item),
       auditEntries: [auditEntry, ...current.auditEntries],
     })
   }
 
-  function resetWorkspace() {
-    clearWorkspace(window.localStorage)
-    workspaceRef.current = initialState
-    setWorkspace(initialState)
-    setStorageStatus('saved')
-  }
+  return { ...workspace, syncStatus, syncError, addEvidence, verifyEvidence }
+}
 
-  return { ...workspace, storageStatus, addEvidence, verifyEvidence, resetWorkspace }
+function messageFrom(error: unknown) {
+  if (error instanceof ApiError) return error.message
+  return error instanceof Error ? error.message : 'Unable to reach the CaseTrace API.'
 }

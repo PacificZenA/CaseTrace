@@ -19,7 +19,7 @@ function App() {
   const [navOpen, setNavOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
-  const { events, auditEntries, storageStatus, addEvidence: persistEvidence, verifyEvidence } = useWorkspace()
+  const { events, auditEntries, syncStatus, syncError, addEvidence: persistEvidence, verifyEvidence } = useWorkspace()
 
   const selectedCase = cases.find((item) => item.id === selectedId) ?? cases[0]
   const selectedEvent = events.find((event) => event.id === selectedEventId) ?? null
@@ -31,8 +31,8 @@ function App() {
     [events, selectedId, query, kind],
   )
 
-  function addEvidence(evidence: NewEvidence) {
-    const event = persistEvidence(selectedId, evidence)
+  async function addEvidence(evidence: NewEvidence) {
+    const event = await persistEvidence(selectedId, evidence)
     setComposerOpen(false)
     setSelectedEventId(event.id)
   }
@@ -53,9 +53,9 @@ function App() {
           <ChevronDown size={15} />
         </div>
         <div className="topbar-actions">
-          <span className={`save-state ${storageStatus === 'error' ? 'save-error' : ''}`}>
-            {storageStatus === 'saved' ? <Database size={14} /> : <CircleAlert size={14} />}
-            <span>{storageStatus === 'saved' ? 'Saved locally' : 'Unable to save'}</span>
+          <span className={`save-state ${syncStatus === 'error' ? 'save-error' : ''}`} title={syncError ?? undefined}>
+            {syncStatus === 'error' ? <CircleAlert size={14} /> : <Database size={14} />}
+            <span>{syncStatus === 'saved' ? 'Saved locally' : syncStatus === 'remote' ? 'API connected' : syncStatus === 'loading' ? 'Syncing' : 'Unable to sync'}</span>
           </span>
           <button className="quiet-button"><CircleAlert size={17} /> Product preview</button>
           <span className="avatar">MC</span>
@@ -184,18 +184,22 @@ function VerificationBadge({ value, confidence }: { value: TimelineEvent['verifi
   )
 }
 
-function EvidenceComposer({ onClose, onSubmit }: { onClose: () => void; onSubmit: (value: NewEvidence) => void }) {
+function EvidenceComposer({ onClose, onSubmit }: { onClose: () => void; onSubmit: (value: NewEvidence) => Promise<void> }) {
   const [form, setForm] = useState<NewEvidence>({
     title: '', detail: '', occurredAt: new Date().toISOString().slice(0, 16), source: '', sourceType: 'Document',
   })
   const [errors, setErrors] = useState<ReturnType<typeof validateEvidence>>({})
+  const [submitting, setSubmitting] = useState(false)
 
-  function submit(event: FormEvent) {
+  async function submit(event: FormEvent) {
     event.preventDefault()
     const nextErrors = validateEvidence(form)
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length > 0) return
-    onSubmit({ ...form, occurredAt: new Date(form.occurredAt).toISOString() })
+    setSubmitting(true)
+    try { await onSubmit({ ...form, occurredAt: new Date(form.occurredAt).toISOString() }) }
+    catch { /* The workspace status exposes the API error while the form stays open. */ }
+    finally { setSubmitting(false) }
   }
 
   return (
@@ -213,7 +217,7 @@ function EvidenceComposer({ onClose, onSubmit }: { onClose: () => void; onSubmit
           <label>Evidence type<select value={form.sourceType} onChange={(e) => setForm({ ...form, sourceType: e.target.value as EventKind })}>{kinds.slice(1).map((item) => <option key={item}>{item}</option>)}</select></label>
         </div>
         <label>Source reference<input required aria-invalid={Boolean(errors.source)} value={form.source} onChange={(e) => setForm({ ...form, source: e.target.value })} placeholder="Filename, message, or note" />{errors.source && <span className="field-error">{errors.source}</span>}</label>
-        <div className="composer-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" type="submit">Add to timeline</button></div>
+        <div className="composer-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" type="submit" disabled={submitting}>{submitting ? 'Adding…' : 'Add to timeline'}</button></div>
       </form>
     </div>
   )
